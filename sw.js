@@ -1,7 +1,7 @@
 // Service Worker：收推播、點通知跳回頁面、同網域檔案離線備援。
 const CACHE = 'family-board-v1';
-const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'vendor/supabase.js',
-  'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
+const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'supabase.js',
+  'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).catch(() => {}));
@@ -34,8 +34,8 @@ self.addEventListener('push', (e) => {
   try { data = Object.assign(data, e.data ? e.data.json() : {}); } catch (_) { /* 非 JSON 就用預設 */ }
   e.waitUntil(self.registration.showNotification(data.title, {
     body: data.body,
-    icon: 'icons/icon-192.png',
-    badge: 'icons/icon-192.png',
+    icon: 'icon-192.png',
+    badge: 'icon-192.png',
     tag: data.tag || undefined,
     data: { url: data.url || './' },
   }));
