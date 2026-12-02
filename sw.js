@@ -1,5 +1,5 @@
 // Service Worker：收推播、點通知跳回頁面、同網域檔案離線備援。
-const CACHE = 'family-board-v1';
+const CACHE = 'family-board-v2';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'supabase.js',
   'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 

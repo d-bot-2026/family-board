@@ -13,7 +13,8 @@
 
   var state = {
     session: null, role: null, profiles: {},
-    events: [], todos: [], msgs: [], weather: [], log: [],
+    events: [], todos: [], msgs: [], weather: [], log: [], reactions: [],
+    editing: null, editDraft: null,
     logLimit: 100, seen: { msgs: 0, log: 0 }, seenPrev: {},
     tab: 'today', todoFilter: 'all', showDone: false, loaded: false, syncedAt: null,
   };
@@ -134,7 +135,11 @@
     }
     state.seenPrev = { msgs: state.seen.msgs, log: state.seen.log };
   }
-  var LOADERS = { events: loadEvents, todos: loadTodos, msgs: loadMsgs, weather_posts: loadWeather, activity_log: loadLog };
+  async function loadReactions() {
+    var r = await sb.from('msg_reactions').select('msg_id,user_id,emoji').limit(2000);
+    if (!r.error) state.reactions = r.data || [];
+  }
+  var LOADERS = { events: loadEvents, todos: loadTodos, msgs: loadMsgs, weather_posts: loadWeather, activity_log: loadLog, msg_reactions: loadReactions };
 
   function scheduleReload(table) {
     clearTimeout(reloadTimers[table]);
@@ -250,13 +255,77 @@
   }
   function timeLabel(e) { return e.month_only ? '日期未定' : (e.event_time ? e.event_time.slice(0, 5) : '整天'); }
 
+  function isEditing(t, id) { return state.editing && state.editing.t === t && state.editing.id === id; }
+  function startEdit(t, it) {
+    state.editing = { t: t, id: it.id };
+    if (t === 'events') {
+      state.editDraft = {
+        title: it.title, monthOnly: it.month_only, who: (it.who || []).slice(),
+        date: it.month_only ? it.event_date.slice(0, 7) : it.event_date,
+        time: it.event_time ? it.event_time.slice(0, 5) : '',
+      };
+    } else state.editDraft = { title: it.title, who: (it.who || []).slice() };
+    render(true);
+  }
+  function cancelEdit() { state.editing = null; state.editDraft = null; render(true); }
+  function actBtns(table, it) {
+    return h('div', { style: 'display:flex;flex-direction:column;gap:4px;align-items:flex-end' },
+      h('button', { class: 'x', onclick: function () { startEdit(table, it); } }, '編輯'), delBtn(table, it));
+  }
+  function eventEditRow(e) {
+    var f = state.editDraft;
+    var title = h('input', { value: f.title, maxlength: '80' });
+    var date = h('input', { type: f.monthOnly ? 'month' : 'date', value: f.date });
+    var time = h('input', { type: 'time', value: f.monthOnly ? '' : f.time, disabled: f.monthOnly });
+    var mo = h('input', { type: 'checkbox' }); mo.checked = f.monthOnly;
+    title.addEventListener('input', function () { f.title = title.value; });
+    date.addEventListener('input', function () { f.date = date.value; });
+    time.addEventListener('input', function () { f.time = time.value; });
+    mo.addEventListener('change', function () {
+      f.monthOnly = mo.checked;
+      f.date = mo.checked ? (f.date || todayStr()).slice(0, 7) : (f.date.length === 7 ? f.date + '-01' : f.date);
+      if (mo.checked) f.time = '';
+      render(true);
+    });
+    return h('div', { class: 'row editing' }, h('div', { class: 'grow' }, h('div', { class: 'form' },
+      title, h('div', { class: 'two' }, date, time),
+      h('label', { class: 'chk-line' }, mo, '只知道月份，日期未定'),
+      whoToggle('相關：', function () { return f.who; }, function (a) { f.who = a; }),
+      h('div', { class: 'two' },
+        h('button', { class: 'btn', onclick: async function () {
+          if (!f.title.trim() || !f.date) { toast('請填行程名稱與日期'); return; }
+          var ok = await updateRow('events', e.id, {
+            title: f.title.trim(),
+            event_date: f.monthOnly ? f.date.slice(0, 7) + '-01' : f.date,
+            month_only: f.monthOnly, event_time: f.monthOnly ? null : (f.time || null), who: f.who.slice(),
+          });
+          if (ok) { state.editing = null; state.editDraft = null; render(true); toast('已儲存'); }
+        } }, '儲存'),
+        h('button', { class: 'btn ghost', onclick: cancelEdit }, '取消')))));
+  }
+  function todoEditRow(x) {
+    var f = state.editDraft;
+    var title = h('input', { value: f.title, maxlength: '80' });
+    title.addEventListener('input', function () { f.title = title.value; });
+    return h('div', { class: 'row editing' }, h('div', { class: 'grow' }, h('div', { class: 'form' },
+      title, whoToggle('相關：', function () { return f.who; }, function (a) { f.who = a; }),
+      h('div', { class: 'two' },
+        h('button', { class: 'btn', onclick: async function () {
+          if (!f.title.trim()) { toast('請填待辦內容'); return; }
+          var ok = await updateRow('todos', x.id, { title: f.title.trim(), who: f.who.slice() });
+          if (ok) { state.editing = null; state.editDraft = null; render(true); toast('已儲存'); }
+        } }, '儲存'),
+        h('button', { class: 'btn ghost', onclick: cancelEdit }, '取消')))));
+  }
+
   function eventRow(e, showDate) {
+    if (isParent && isEditing('events', e.id)) return eventEditRow(e);
     var left = showDate
       ? h('div', { class: 'time' }, e.month_only ? '未定' : dateLabel(e), h('small', {}, e.month_only ? '' : timeLabel(e)))
       : h('div', { class: 'time' }, timeLabel(e));
     return h('div', { class: 'row' }, left,
       h('div', { class: 'grow' }, h('div', { class: 't' }, e.title), h('div', {}, whoChips(e.who, '全家'))),
-      isParent ? delBtn('events', e) : null);
+      isParent ? actBtns('events', e) : null);
   }
   function parentOnly() { return h('div', { class: 'note' }, '只有爸爸媽媽可以新增、修改行程與待辦。你可以到「留言」留話。'); }
 
@@ -379,6 +448,7 @@
   }
 
   function todoRow(x) {
+    if (isParent && isEditing('todos', x.id)) return todoEditRow(x);
     var chk = h('button', {
       class: 'chk' + (x.done ? ' on' : ''), disabled: !isParent, 'aria-label': x.done ? '標為未完成' : '標為完成',
       onclick: async function () {
@@ -393,7 +463,7 @@
     if (x.done && x.done_at) meta.push(h('span', { class: 'sub' }, '　' + nameOf(x.done_by) + ' 確認完成 ' + fmtTs(x.done_at)));
     return h('div', { class: 'row' + (x.done ? ' done' : '') }, chk,
       h('div', { class: 'grow' }, h('div', { class: 't' }, x.title), h('div', {}, whoChips(x.who, null)), h('div', {}, meta)),
-      isParent ? delBtn('todos', x) : null);
+      isParent ? actBtns('todos', x) : null);
   }
 
   function viewTodo() {
@@ -442,6 +512,34 @@
     return wrap;
   }
 
+  var EMOJIS = ['👍', '❤️', '😂', '😮', '🙏'];
+  async function toggleReaction(msgId, emoji, mine) {
+    var r = mine
+      ? await sb.from('msg_reactions').delete().eq('msg_id', msgId).eq('user_id', me).eq('emoji', emoji)
+      : await sb.from('msg_reactions').insert({ msg_id: msgId, emoji: emoji });
+    if (r.error) { toast('操作失敗：' + failMsg(r.error)); return; }
+    await loadReactions(); render(true);
+  }
+  function reactBar(x) {
+    var bar = h('div', { class: 'react' });
+    EMOJIS.forEach(function (em) {
+      var who = state.reactions.filter(function (r) { return r.msg_id === x.id && r.emoji === em; });
+      var mine = who.some(function (r) { return r.user_id === me; });
+      var names = who.map(function (r) { return nameOf(r.user_id); }).join('、');
+      bar.append(h('button', {
+        type: 'button', class: mine ? 'sel' : '', title: names,
+        onclick: function () { toggleReaction(x.id, em, mine); },
+      }, em + (who.length ? ' ' + who.length : '')));
+    });
+    var named = state.reactions.filter(function (r) { return r.msg_id === x.id; });
+    if (named.length) {
+      var by = {};
+      named.forEach(function (r) { (by[r.emoji] = by[r.emoji] || []).push(nameOf(r.user_id)); });
+      bar.append(h('div', { class: 'sub', style: 'width:100%' }, EMOJIS.filter(function (em) { return by[em]; })
+        .map(function (em) { return em + ' ' + by[em].join('、'); }).join('　')));
+    }
+    return bar;
+  }
   function msgRow(x, withDel) {
     var canDel = withDel && (isParent || x.created_by === me);
     return h('div', { class: 'msg' },
@@ -449,7 +547,8 @@
         withDel && isNew('msgs', x.created_at, x.created_by) ? h('span', { class: 'chip new' }, '新') : null,
         h('b', {}, nameOf(x.created_by)), '　' + fmtTs(x.created_at),
         canDel ? h('span', {}, '　', delBtn('msgs', x)) : null),
-      h('div', { class: 'body' }, x.body));
+      h('div', { class: 'body' }, x.body),
+      withDel ? reactBar(x) : null);
   }
 
   function viewMsg() {
@@ -618,7 +717,7 @@
     if (!state.role) { showNoRole(); return; }
     isParent = ROLES[state.role].parent;
     showShell(true);
-    await Promise.all([loadEvents(), loadTodos(), loadMsgs(), loadWeather(), loadLog(), loadSeen()]);
+    await Promise.all([loadEvents(), loadTodos(), loadMsgs(), loadWeather(), loadLog(), loadReactions(), loadSeen()]);
     state.loaded = true; state.syncedAt = new Date();
     subscribe();
     var k = (location.hash || '').slice(1);
