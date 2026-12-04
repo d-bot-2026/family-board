@@ -14,13 +14,13 @@
   var state = {
     session: null, role: null, profiles: {},
     events: [], todos: [], msgs: [], weather: [], log: [], reactions: [],
-    editing: null, editDraft: null,
+    editing: null, editDraft: null, reactPicker: null,
     logLimit: 100, seen: { msgs: 0, log: 0 }, seenPrev: {},
     tab: 'today', todoFilter: 'all', showDone: false, loaded: false, syncedAt: null,
   };
   var draft = {
     msg: '',
-    todo: { title: '', who: [] },
+    todo: { title: '', who: [], priority: 'mid' },
     ev: { title: '', date: '', time: '', who: ROLE_IDS.slice(), monthOnly: false },
   };
   var sb = null, me = null, isParent = false, chan = null, pending = false, markBusy = false;
@@ -95,6 +95,25 @@
       }, ROLES[r].name));
     });
     return wrap;
+  }
+  var PRI = { high: { name: '高', cls: 'pri-high' }, mid: { name: '中', cls: 'pri-mid' }, low: { name: '低', cls: 'pri-low' } };
+  var PRI_ORDER = ['high', 'mid', 'low'];
+  function priChip(p) { var o = PRI[p] || PRI.mid; return h('span', { class: 'chip ' + o.cls }, o.name); }
+  function priToggle(label, get, set) {
+    var wrap = h('div', { class: 'tog' }, h('span', { class: 'lbl' }, label));
+    PRI_ORDER.forEach(function (k) {
+      wrap.append(h('button', {
+        type: 'button', class: PRI[k].cls + (get() === k ? ' sel' : ''),
+        onclick: function () { set(k); render(true); },
+      }, PRI[k].name));
+    });
+    return wrap;
+  }
+  function sortTodos(list) {
+    return list.slice().sort(function (a, b) {
+      var d = PRI_ORDER.indexOf(a.priority || 'mid') - PRI_ORDER.indexOf(b.priority || 'mid');
+      return d || (Date.parse(b.created_at) - Date.parse(a.created_at));
+    });
   }
   function todoMatch(x, f) {
     var w = x.who || [];
@@ -264,7 +283,7 @@
         date: it.month_only ? it.event_date.slice(0, 7) : it.event_date,
         time: it.event_time ? it.event_time.slice(0, 5) : '',
       };
-    } else state.editDraft = { title: it.title, who: (it.who || []).slice() };
+    } else state.editDraft = { title: it.title, who: (it.who || []).slice(), priority: it.priority || 'mid' };
     render(true);
   }
   function cancelEdit() { state.editing = null; state.editDraft = null; render(true); }
@@ -308,11 +327,12 @@
     var title = h('input', { value: f.title, maxlength: '80' });
     title.addEventListener('input', function () { f.title = title.value; });
     return h('div', { class: 'row editing' }, h('div', { class: 'grow' }, h('div', { class: 'form' },
-      title, whoToggle('相關：', function () { return f.who; }, function (a) { f.who = a; }),
+      title, priToggle('優先度：', function () { return f.priority; }, function (k) { f.priority = k; }),
+      whoToggle('相關：', function () { return f.who; }, function (a) { f.who = a; }),
       h('div', { class: 'two' },
         h('button', { class: 'btn', onclick: async function () {
           if (!f.title.trim()) { toast('請填待辦內容'); return; }
-          var ok = await updateRow('todos', x.id, { title: f.title.trim(), who: f.who.slice() });
+          var ok = await updateRow('todos', x.id, { title: f.title.trim(), who: f.who.slice(), priority: f.priority });
           if (ok) { state.editing = null; state.editDraft = null; render(true); toast('已儲存'); }
         } }, '儲存'),
         h('button', { class: 'btn ghost', onclick: cancelEdit }, '取消')))));
@@ -397,7 +417,7 @@
     var te = state.events.filter(function (e) { return !e.month_only && e.event_date === t; }).sort(evSort);
     wrap.append(h('div', { class: 'card' }, h('h2', {}, '今日行程'),
       te.length ? te.map(function (e) { return eventRow(e, false); }) : h('div', { class: 'empty' }, '今天沒有行程')));
-    var open = state.todos.filter(function (x) { return !x.done; });
+    var open = sortTodos(state.todos.filter(function (x) { return !x.done; }));
     var tc = h('div', { class: 'card' }, h('h2', {}, '待辦', h('small', {}, open.length + ' 項未完成')));
     if (!open.length) tc.append(h('div', { class: 'empty' }, '都完成了'));
     open.slice(0, 5).forEach(function (x) { tc.append(todoRow(x)); });
@@ -462,7 +482,7 @@
     var meta = [h('span', { class: 'sub' }, nameOf(x.created_by) + ' 建立於 ' + fmtTs(x.created_at))];
     if (x.done && x.done_at) meta.push(h('span', { class: 'sub' }, '　' + nameOf(x.done_by) + ' 確認完成 ' + fmtTs(x.done_at)));
     return h('div', { class: 'row' + (x.done ? ' done' : '') }, chk,
-      h('div', { class: 'grow' }, h('div', { class: 't' }, x.title), h('div', {}, whoChips(x.who, null)), h('div', {}, meta)),
+      h('div', { class: 'grow' }, h('div', { class: 't' }, priChip(x.priority), ' ', x.title), h('div', {}, whoChips(x.who, null)), h('div', {}, meta)),
       isParent ? actBtns('todos', x) : null);
   }
 
@@ -474,11 +494,12 @@
       inp.addEventListener('input', function () { f.title = inp.value; });
       var add = async function () {
         var v = f.title.trim(); if (!v) return;
-        var row = await insertRow('todos', { title: v, who: f.who.slice() });
-        if (row) { notify('todos', row.id, 'created'); draft.todo = { title: '', who: [] }; render(true); }
+        var row = await insertRow('todos', { title: v, who: f.who.slice(), priority: f.priority });
+        if (row) { notify('todos', row.id, 'created'); draft.todo = { title: '', who: [], priority: 'mid' }; render(true); }
       };
       inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); add(); } });
       wrap.append(h('div', { class: 'card' }, h('div', { class: 'form' }, inp,
+        priToggle('優先度：', function () { return f.priority; }, function (k) { f.priority = k; }),
         whoToggle('相關：', function () { return f.who; }, function (a) { f.who = a; }),
         h('div', { class: 'sub' }, '可多選；不選代表不指定對象；「全家」會一次選取三人'),
         h('button', { class: 'btn', onclick: add }, '新增'))));
@@ -494,7 +515,7 @@
     wrap.append(h('div', { class: 'card' }, fbar,
       fl === 'all' || fl === 'family' ? null : h('div', { class: 'sub', style: 'margin-top:6px' }, '含指定給 ' + ROLES[fl].name + ' 與全家的待辦')));
 
-    var open = state.todos.filter(function (x) { return !x.done && todoMatch(x, fl); });
+    var open = sortTodos(state.todos.filter(function (x) { return !x.done && todoMatch(x, fl); }));
     var c = h('div', { class: 'card' }, h('h2', {}, '未完成', h('small', {}, open.length + ' 項')));
     if (!open.length) c.append(h('div', { class: 'empty' }, '沒有待辦'));
     open.forEach(function (x) { c.append(todoRow(x)); });
@@ -512,7 +533,7 @@
     return wrap;
   }
 
-  var EMOJIS = ['👍', '❤️', '😂', '😮', '🙏'];
+  var EMOJIS = ['👍', '❤️', '😂', '😮', '😡'];
   async function toggleReaction(msgId, emoji, mine) {
     var r = mine
       ? await sb.from('msg_reactions').delete().eq('msg_id', msgId).eq('user_id', me).eq('emoji', emoji)
@@ -522,22 +543,36 @@
   }
   function reactBar(x) {
     var bar = h('div', { class: 'react' });
-    EMOJIS.forEach(function (em) {
-      var who = state.reactions.filter(function (r) { return r.msg_id === x.id && r.emoji === em; });
-      var mine = who.some(function (r) { return r.user_id === me; });
-      var names = who.map(function (r) { return nameOf(r.user_id); }).join('、');
-      bar.append(h('button', {
-        type: 'button', class: mine ? 'sel' : '', title: names,
-        onclick: function () { toggleReaction(x.id, em, mine); },
-      }, em + (who.length ? ' ' + who.length : '')));
+    var by = {};
+    state.reactions.filter(function (r) { return r.msg_id === x.id; }).forEach(function (r) {
+      (by[r.emoji] = by[r.emoji] || []).push(r.user_id);
     });
-    var named = state.reactions.filter(function (r) { return r.msg_id === x.id; });
-    if (named.length) {
-      var by = {};
-      named.forEach(function (r) { (by[r.emoji] = by[r.emoji] || []).push(nameOf(r.user_id)); });
-      bar.append(h('div', { class: 'sub', style: 'width:100%' }, EMOJIS.filter(function (em) { return by[em]; })
-        .map(function (em) { return em + ' ' + by[em].join('、'); }).join('　')));
+    EMOJIS.filter(function (em) { return by[em]; }).forEach(function (em) {
+      var mine = by[em].indexOf(me) >= 0;
+      bar.append(h('button', {
+        type: 'button', class: mine ? 'sel' : '', title: by[em].map(nameOf).join('、'),
+        onclick: function () { toggleReaction(x.id, em, mine); },
+      }, em + ' ' + by[em].length));
+    });
+    var open = state.reactPicker === x.id;
+    bar.append(h('button', {
+      type: 'button', class: 'plus', 'aria-label': '加表情符號',
+      onclick: function () { state.reactPicker = open ? null : x.id; render(true); },
+    }, open ? '×' : '＋'));
+    if (open) {
+      var pick = h('div', { class: 'picker' });
+      EMOJIS.forEach(function (em) {
+        var mine = (by[em] || []).indexOf(me) >= 0;
+        pick.append(h('button', {
+          type: 'button', class: mine ? 'sel' : '',
+          onclick: function () { state.reactPicker = null; toggleReaction(x.id, em, mine); },
+        }, em));
+      });
+      bar.append(pick);
     }
+    var names = EMOJIS.filter(function (em) { return by[em]; })
+      .map(function (em) { return em + ' ' + by[em].map(nameOf).join('、'); }).join('　');
+    if (names) bar.append(h('div', { class: 'sub', style: 'width:100%' }, names));
     return bar;
   }
   function msgRow(x, withDel) {
